@@ -34,6 +34,34 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+preview = true
+explicit-preview-rules = true
+
+extend-select = [
+    "SIM",
+    "RET504",
+    "RET505",
+    "RET506",
+    "RET507",
+    "RET508",
+    "C901",
+    "PLR1702",
+    "PLR0912",
+    "PLR0914",
+    "PLR0915",
+    "PLR0916",
+    "PLR1711",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 6
+
+[tool.ruff.lint.pylint]
+max-nested-blocks = 2
+max-branches = 8
+max-locals = 10
+max-statements = 30
+max-bool-expr = 4
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
