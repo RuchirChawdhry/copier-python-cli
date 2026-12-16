@@ -144,6 +144,12 @@ def update_setting(key: str, value: str, path: Path | None = None) -> Path:
     target[keys[-1]] = YAML(typ="safe").load(value)
     LoggingConfig.from_config(config)
 
+    _write_config(yaml, path, config)
+    return path
+
+
+def _write_config(yaml: YAML, path: Path, config: dict[str, Any]) -> None:
+    """Replace settings only after YAML serialization succeeds."""
     path.parent.mkdir(parents=True, exist_ok=True)
     # Write to a sibling temporary file before replacing the live settings.
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
@@ -158,4 +164,3 @@ def update_setting(key: str, value: str, path: Path | None = None) -> Path:
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
-    return path

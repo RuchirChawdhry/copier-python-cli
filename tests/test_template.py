@@ -109,6 +109,9 @@ def test_generated_taskfile(generated: Path) -> None:
         "install",
         "clean",
         "doctor",
+        "doctor:app",
+        "doctor:json",
+        "doctor:run",
         "update",
     }
     assert tasks["setup"]["cmds"][0] == "uv sync --group dev"
@@ -119,7 +122,14 @@ def test_generated_taskfile(generated: Path) -> None:
     ]
     assert tasks["test"]["cmds"][0] == "uv run pytest --testmon -q {{.CLI_ARGS}}"
     assert "--testmon-noselect" in tasks["test:all"]["cmds"][0]
-    assert tasks["doctor"]["cmds"] == ["uv run sample-cli doctor {{.CLI_ARGS}}"]
+    assert tasks["doctor"]["cmds"] == [{"task": "doctor:run"}]
+    assert tasks["doctor:app"]["cmds"] == ["uv run sample-cli doctor {{.CLI_ARGS}}"]
+    assert tasks["doctor:json"]["cmds"] == [
+        {"task": "doctor:run", "vars": {"DOCTOR_JSON": "true"}}
+    ]
+    assert tasks["doctor:run"]["internal"]
+    assert tasks["doctor:run"]["silent"]
+    assert (generated / "scripts" / "dev_doctor.py").is_file()
     install = tasks["install"]["cmds"][0]
     assert "uv tool install --reinstall --python 3.14.7 ." in install
     assert "uv tool update-shell" in install
