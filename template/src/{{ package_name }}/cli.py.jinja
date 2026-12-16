@@ -5,10 +5,11 @@ import sys
 from collections.abc import Sequence
 from functools import partial
 from io import StringIO
+from itertools import takewhile
 from pathlib import Path
 from typing import Annotated
 
-from cyclopts import App, ArgumentCollection, Group, Parameter, validators
+from cyclopts import App, ArgumentCollection, CycloptsError, Group, Parameter, validators
 from cyclopts.config import Yaml
 from cyclopts.types import File
 from loguru import logger
@@ -21,7 +22,7 @@ from ruamel.yaml.error import YAMLError
 from . import config as settings
 from . import database
 from .doctor import CHECK_COUNT, run_checks
-from .errors import ApplicationError
+from .errors import ApplicationError, ConfigurationError, ExitCode, classify_failure
 from .output import Output, OutputOptions
 
 CONFIG_ACTIONS = Group("Configuration actions", validator=validators.MutuallyExclusive())
@@ -35,6 +36,7 @@ app = App(
     default_parameter=Parameter(negative=()),
     console=Console(force_terminal=False),
     error_console=Console(stderr=True, force_terminal=False),
+    suppress_keyboard_interrupt=False,
 )
 
 
@@ -43,7 +45,12 @@ def command_defaults(app: App, commands: tuple[str, ...], arguments: ArgumentCol
     config_argument, _, _ = arguments.match("--config")
     tokens = config_argument.tokens
     path = Path(tokens[0].value) if tokens else settings.default_config_path()
-    Yaml(path, root_keys=("cli",), encoding="utf-8")(app, commands, arguments)
+    try:
+        Yaml(path, root_keys=("cli",), encoding="utf-8")(app, commands, arguments)
+    except CycloptsError as error:
+        if isinstance(error.__cause__, OSError):
+            raise classify_failure(error.__cause__) from error
+        raise ConfigurationError(str(error)) from error
 
 
 @app.command(config=command_defaults)
@@ -115,7 +122,11 @@ def configuration(
         action()
         return
     if path is not None or options != DEFAULT_OUTPUT_OPTIONS:
-        raise ApplicationError("Select a configuration flag or a subcommand")
+        raise ApplicationError(
+            "Select a configuration flag or a subcommand",
+            code="INVALID_ARGUMENTS",
+            exit_code=ExitCode.INVALID_ARGUMENTS,
+        )
     app.help_print([])
 
 
@@ -151,7 +162,7 @@ def doctor(*, options: OutputOptions = DEFAULT_OUTPUT_OPTIONS) -> int:
             Text(str(check["detail"])),
         )
     output.emit(checks, human=table)
-    return 0 if all(check["ok"] for check in checks) else 1
+    return ExitCode.SUCCESS if all(check["ok"] for check in checks) else ExitCode.FAILURE
 
 
 @app.command
@@ -170,10 +181,44 @@ def db_list(*, path: File | None = None, options: OutputOptions = DEFAULT_OUTPUT
     output.emit(database.list_records(path))
 
 
+def _machine_errors(argv: Sequence[str]) -> bool:
+    """Recognize explicit format flags even when argument parsing fails."""
+    machine_flags = {"--json", "--jsonl", "--json=true", "--jsonl=true"}
+    return not machine_flags.isdisjoint(takewhile(lambda arg: arg != "--", argv))
+
+
+def _report_error(error: ApplicationError, *, machine: bool) -> int:
+    if machine:
+        Output.write_json(error.envelope(), stream=sys.stderr)
+    else:
+        print(f"Error: {error}", file=sys.stderr)
+    return error.exit_code
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and handle expected application errors at its boundary."""
+    args = sys.argv[1:] if argv is None else argv
+    machine = _machine_errors(args)
     try:
-        return app(argv, result_action="return_int_as_exit_code_else_zero")
+        return app(
+            args,
+            result_action="return_int_as_exit_code_else_zero",
+            exit_on_error=False,
+            print_error=not machine,
+        )
+    except CycloptsError as error:
+        if not machine:
+            return ExitCode.INVALID_ARGUMENTS  # Cyclopts already printed the diagnostic.
+        return _report_error(
+            ApplicationError(
+                str(error), code="INVALID_ARGUMENTS", exit_code=ExitCode.INVALID_ARGUMENTS
+            ),
+            machine=True,
+        )
+    except KeyboardInterrupt:
+        return _report_error(
+            ApplicationError("Interrupted", code="INTERRUPTED", exit_code=ExitCode.INTERRUPTED),
+            machine=machine,
+        )
     except (ApplicationError, OSError, sqlite3.Error, UnicodeError, YAMLError) as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return 1
+        return _report_error(classify_failure(error), machine=machine)

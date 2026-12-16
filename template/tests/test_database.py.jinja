@@ -40,16 +40,16 @@ def test_version_and_foreign_keys(tmp_path: Path) -> None:
         pass
 
 
-def test_wal_enabled_for_new_and_existing_databases(tmp_path: Path) -> None:
-    for filename in ("new.sqlite3", "existing.sqlite3"):
-        path = tmp_path / filename
-        if filename == "existing.sqlite3":
-            with closing(sqlite3.connect(path)) as db:
-                assert db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
-        set_record("example", "saved", path)
+@pytest.mark.parametrize("filename", ["new.sqlite3", "existing.sqlite3"])
+def test_wal_enabled_for_new_and_existing_databases(tmp_path: Path, filename: str) -> None:
+    path = tmp_path / filename
+    if filename == "existing.sqlite3":
         with closing(sqlite3.connect(path)) as db:
-            assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert get_record("example", path) == {"key": "example", "value": "saved"}
+            assert db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    set_record("example", "saved", path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert get_record("example", path) == {"key": "example", "value": "saved"}
 
 
 def test_wal_reader_during_write(tmp_path: Path) -> None:
