@@ -1,0 +1,260 @@
+"""Read-only development diagnostics for a generated CLI checkout."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = "{{ package_name }}"
+COMMAND = "{{ cli_command }}"
+PIN = "3.14.7"
+SYNC = "uv sync --group dev"
+LOCK = "uv lock && uv sync --locked --group dev"
+HOOKS = "uv run --no-sync pre-commit install"
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    ok: bool
+    detail: str
+    remediation: str | None
+
+
+def row(name: str, ok: bool, detail: str, fix: str) -> Check:
+    return Check(name, ok, detail, None if ok else fix)
+
+
+def run(root: Path, *args: str | Path) -> tuple[bool, str]:
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    try:
+        result = subprocess.run(
+            args,
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, str(error)
+    detail = (result.stdout if result.returncode == 0 else result.stderr or result.stdout).strip()
+    if result.returncode != 0:
+        return False, detail or f"Exit status {result.returncode}"
+    return True, detail
+
+
+def python_check(root: Path, python: Path) -> Check:
+    try:
+        expected = (root / ".python-version").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as error:
+        return row("python", False, str(error), f"uv python pin {PIN}")
+    actual = platform.python_version()
+    inspected = "bootstrap interpreter"
+    if python.is_file():
+        ok, actual = run(
+            root, python, "-B", "-c", "import platform; print(platform.python_version())"
+        )
+        inspected = "project interpreter"
+        if not ok:
+            return row("python", False, f"Project interpreter is not runnable: {actual}", SYNC)
+    if not expected or not all(part.isdecimal() for part in expected.split(".")):
+        return row(
+            "python", False, "Expected a numeric version in .python-version", f"uv python pin {PIN}"
+        )
+    matches = actual == expected or actual.startswith(expected + ".")
+    return row(
+        "python",
+        matches,
+        f"{actual} ({inspected}); expected {expected}",
+        f"uv python install {expected} && {SYNC}",
+    )
+
+
+def bin_dir(root: Path) -> Path:
+    env_dir = Path(os.environ.get("UV_PROJECT_ENVIRONMENT") or ".venv")
+    return root / env_dir / ("Scripts" if os.name == "nt" else "bin")
+
+
+def command_check(
+    root: Path, name: str, fix: str, *args: str | Path, success: str | None = None
+) -> Check:
+    ok, detail = run(root, *args)
+    return row(name, ok, (success or detail) if ok else detail, fix)
+
+
+def lock_check(root: Path) -> Check:
+    if not (root / "uv.lock").is_file():
+        return row("lockfile", False, "uv.lock is missing", LOCK)
+    return command_check(
+        root,
+        "lockfile",
+        LOCK,
+        "uv",
+        "lock",
+        "--check",
+        "--offline",
+        "--no-python-downloads",
+        success="uv.lock matches pyproject.toml",
+    )
+
+
+def git_status(root: Path) -> Check:
+    if shutil.which("git") is None:
+        install = {
+            "win32": "winget install --id Git.Git",
+            "darwin": "brew install git",
+        }.get(sys.platform, "sudo apt install git")
+        return row("git", False, "Git is not on PATH", install)
+    ok, prefix = run(root, "git", "rev-parse", "--show-prefix")
+    if not ok:
+        return row("git", False, prefix, "git init")
+    if prefix:
+        return row("git", False, f"Project is nested inside another checkout: {prefix}", "git init")
+    ok, status = run(root, "git", "--no-optional-locks", "status", "--porcelain=v1")
+    if not ok:
+        return row("git", False, status, "git status")
+    detail = (
+        "Clean working tree"
+        if not status
+        else (f"Dirty working tree ({len(status.splitlines())} entries)")
+    )
+    return row("git", True, detail, "git status")
+
+
+def hook_check(root: Path, git: Check) -> Check:
+    if not git.ok:
+        return row("git_hooks", False, "Project Git root not available", f"git init && {HOOKS}")
+    custom, _ = run(root, "git", "config", "--get", "core.hooksPath")
+    fix = "git config --show-origin --get core.hooksPath" if custom else HOOKS
+    ok, path = run(root, "git", "rev-parse", "--git-path", "hooks/pre-commit")
+    if not ok:
+        return row("git_hooks", False, path, fix)
+    return inspect_hook(root / path, fix)
+
+
+def inspect_hook(hook: Path, fix: str) -> Check:
+    try:
+        text = hook.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        return row("git_hooks", False, str(error), fix)
+    usable = "File generated by pre-commit" in text and os.access(hook, os.X_OK)
+    detail = "pre-commit installed" if usable else "Missing pre-commit marker or execute permission"
+    return row("git_hooks", usable, detail, fix)
+
+
+def project_checks(root: Path, python: Path, script: Path) -> list[Check]:
+    return [
+        command_check(
+            root,
+            "venv",
+            SYNC,
+            python,
+            "-B",
+            "-c",
+            "import sys; "
+            "sys.exit('Not a virtual environment' if sys.prefix == sys.base_prefix else 0)",
+            success="Project virtual environment can run Python",
+        ),
+        command_check(
+            root,
+            "ruff",
+            SYNC + " && uv run --no-sync ruff check --show-settings",
+            python,
+            "-B",
+            "-m",
+            "ruff",
+            "check",
+            "--show-settings",
+            "--config",
+            "pyproject.toml",
+            success="Ruff loaded pyproject.toml",
+        ),
+        command_check(
+            root,
+            "pytest",
+            SYNC + " && uv run --no-sync pytest --collect-only",
+            python,
+            "-B",
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            success="pytest discovered tests",
+        ),
+        command_check(
+            root,
+            "package_import",
+            SYNC,
+            python,
+            "-I",
+            "-B",
+            "-c",
+            f"import {PACKAGE}",
+            success=f"Imported {PACKAGE} from the project environment",
+        ),
+        command_check(
+            root,
+            "console_script",
+            SYNC,
+            script,
+            "--help",
+            success=f"{COMMAND} --help ran from the project environment",
+        ),
+    ]
+
+
+def inspect(root: Path) -> list[Check]:
+    bins = bin_dir(root)
+    python = bins / ("python.exe" if os.name == "nt" else "python")
+    script = bins / (COMMAND + ".exe" if os.name == "nt" else COMMAND)
+    git = git_status(root)
+    install_uv = (
+        "winget install --id astral-sh.uv"
+        if os.name == "nt"
+        else "curl -LsSf https://astral.sh/uv/install.sh | sh"
+    )
+    return [
+        python_check(root, python),
+        command_check(root, "uv", install_uv, "uv", "--version"),
+        *project_checks(root, python, script),
+        lock_check(root),
+        hook_check(root, git),
+        git,
+    ]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    checks = inspect(ROOT)
+    ok = all(check.ok for check in checks)
+    if args.json:
+        print(json.dumps({"ok": ok, "checks": [asdict(check) for check in checks]}))
+    else:
+        display(checks)
+    return int(not ok)
+
+
+def display(checks: list[Check]) -> None:
+    for check in checks:
+        print(f"[{'OK' if check.ok else 'FAIL'}] {check.name}: {check.detail}")
+        if check.remediation:
+            print(f"       Try: {check.remediation}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

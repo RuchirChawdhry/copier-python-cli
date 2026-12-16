@@ -252,7 +252,7 @@ the available commands.
 | `task build` | Build wheel and source distribution |
 | `task install` | Install into the user tool directory and configure PATH |
 | `task clean` | Remove build outputs, bytecode and test/lint caches |
-| `task doctor` | Run application environment diagnostics |
+| `task doctor` | Check the development environment and suggest repairs |
 | `task update` | Upgrade dependencies in uv.lock and sync |
 
 ```sh
@@ -260,7 +260,7 @@ task setup
 task dev -- hello --json
 task test
 task test:all
-task doctor -- --json
+task doctor:json
 task install
 ```
 
@@ -282,6 +282,24 @@ SQLite database. It resets the local test-selection baseline.
 
 `src/{{ package_name }}/cli.py` is the command interface. Put logic in separate modules and test those first.
 See `AGENTS.md` for TDD and environment isolation conventions.
+
+### Development diagnostics
+
+Run `task doctor` to check Python against `.python-version`, uv, the project
+environment, `uv.lock`, the installed pre-commit hook, Ruff, pytest discovery,
+package import, the console script, and Git status. Failures include a suggested
+remediation. A dirty Git working tree is reported, not treated as an error.
+
+- `task doctor:json` writes one JSON object with `ok` and a `checks` array.
+  Each check has `name`, `ok`, `detail`, and `remediation` (null when healthy).
+  Both developer tasks exit nonzero when any check fails.
+- `task doctor:app` runs the original application runtime and storage checks.
+  Pass its usual flags after `--`, for example `task doctor:app -- --json`.
+
+The developer check needs an existing Python 3.11+ to start. It does not sync,
+install tools or hooks, update the lockfile, or execute tests; pytest does import
+test modules during discovery. The environment defaults to `.venv` and honors
+`UV_PROJECT_ENVIRONMENT`.
 
 ## Automation
 
