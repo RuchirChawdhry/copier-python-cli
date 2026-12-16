@@ -12,7 +12,7 @@ from loguru import logger
 from platformdirs import user_config_path, user_log_path
 from ruamel.yaml import YAML
 
-from .errors import ApplicationError
+from .errors import ConfigurationError
 
 APP_NAME = "{{ project_slug }}"
 
@@ -27,12 +27,15 @@ def default_log_path() -> Path:
 
 def logging_level(value: str, field: str) -> str:
     """Validate a named level using Loguru's own level registry."""
+    setting = f"logging.{field}"
     if not isinstance(value, str):
-        raise ApplicationError(f"logging.{field} must be a named Loguru level")
+        raise ConfigurationError(f"{setting} must be a named Loguru level", field=setting)
     try:
         return logger.level(value.upper()).name
     except ValueError as error:
-        raise ApplicationError(f"Invalid logging.{field}: {value}") from error
+        raise ConfigurationError(
+            "Invalid logging level", field=setting, value=value, suggestion="Use INFO"
+        ) from error
 
 
 @dataclass
@@ -47,16 +50,18 @@ class LoggingConfig:
         self.file_level = logging_level(self.file_level, "file_level")
         self.console_level = logging_level(self.console_level, "console_level")
         if type(self.file_enabled) is not bool:
-            raise ApplicationError("logging.file_enabled must be a boolean")
+            raise ConfigurationError(
+                "logging.file_enabled must be a boolean", field="logging.file_enabled"
+            )
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> LoggingConfig:
         settings = config.get("logging", {})
         if not isinstance(settings, dict):
-            raise ApplicationError("logging must be a YAML mapping")
+            raise ConfigurationError("logging must be a YAML mapping", field="logging")
         unknown = settings.keys() - {"file_level", "console_level", "file_enabled"}
         if unknown:
-            raise ApplicationError("Unknown logging configuration keys")
+            raise ConfigurationError("Unknown logging configuration keys", field="logging")
         return cls(**settings)
 
     def configure(
@@ -99,7 +104,7 @@ def load_config(path: Path) -> dict[str, Any]:
     with path.open(encoding="utf-8") as stream:
         data = yaml.load(stream)
     if not isinstance(data, dict):
-        raise ApplicationError("Configuration must be a YAML mapping")
+        raise ConfigurationError("Configuration must be a YAML mapping")
     return data
 
 
@@ -126,7 +131,7 @@ def update_setting(key: str, value: str, path: Path | None = None) -> Path:
     path = path if path is not None else default_config_path()
     keys = key.split(".")
     if not all(keys):
-        raise ApplicationError("Setting key must contain non-empty dotted components")
+        raise ConfigurationError("Setting key must contain non-empty dotted components")
 
     yaml = YAML()
     if path.exists():
@@ -140,7 +145,7 @@ def update_setting(key: str, value: str, path: Path | None = None) -> Path:
     for part in keys[:-1]:
         target = target.setdefault(part, {})
         if not isinstance(target, dict):
-            raise ApplicationError(f"Setting path crosses a non-mapping key: {part}")
+            raise ConfigurationError(f"Setting path crosses a non-mapping key: {part}")
     target[keys[-1]] = YAML(typ="safe").load(value)
     LoggingConfig.from_config(config)
 

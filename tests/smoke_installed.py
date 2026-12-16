@@ -62,8 +62,9 @@ def test_installed_configuration(run_cli, tmp_path):
     assert json.loads(run_cli("--init-config", "--json").stdout) == {"path": str(path)}
     original = path.read_bytes()
     result = run_cli("--init-config", "--json", check=False)
-    assert result.returncode != 0
+    assert result.returncode == 7
     assert result.stdout == ""
+    assert json.loads(result.stderr)["error"]["code"] == "OPERATION_CONFLICT"
     assert path.read_bytes() == original
 
     run_cli("set-config", "logging.file_enabled", "false", "--json")
@@ -85,10 +86,12 @@ def test_installed_configuration(run_cli, tmp_path):
 
     path.write_text("logging: [invalid-value\n", encoding="utf-8")
     result = run_cli("--show-config", "--json", check=False)
-    assert result.returncode != 0
+    assert result.returncode == 3
     assert result.stdout == ""
-    assert "line 1" in result.stderr
-    assert "column" in result.stderr
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "CONFIG_INVALID"
+    assert "line 1" in error["message"]
+    assert "column" in error["message"]
 
 
 def test_installed_database_and_doctor(run_cli, tmp_path):

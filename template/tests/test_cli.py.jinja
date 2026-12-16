@@ -186,8 +186,8 @@ def test_invalid_named_logging_level_is_rejected(tmp_path: Path) -> None:
         text=True,
         check=False,
     )
-    assert result.returncode == 1
-    assert "Invalid logging.console_level: INVALID" in result.stderr
+    assert result.returncode == 3
+    assert "Invalid logging level (logging.console_level: INVALID)" in result.stderr
     run_cli("set-config", "logging.console_level", "INFO", "--path", str(path))
     settings_data = json.loads(run_cli("--show-config", "--path", str(path), "--json").stdout)
     assert settings_data["logging"]["console_level"] == "INFO"
@@ -215,7 +215,10 @@ def test_configuration_requires_action_for_options(args: list[str]) -> None:
     )
     assert result.returncode != 0
     assert result.stdout == ""
-    assert "Select a configuration flag" in result.stderr
+    if "--json" in args:
+        assert json.loads(result.stderr)["error"]["code"] == "INVALID_ARGUMENTS"
+    else:
+        assert "Select a configuration flag" in result.stderr
 
 
 def test_configuration_dispatches_only_selected_action(tmp_path: Path, monkeypatch) -> None:
@@ -230,22 +233,29 @@ def test_configuration_dispatches_only_selected_action(tmp_path: Path, monkeypat
 
 
 @pytest.mark.parametrize(
-    "error",
+    ("error", "exit_code", "code"),
     [
-        ApplicationError("expected failure"),
-        FileNotFoundError("missing"),
-        sqlite3.OperationalError("bad database"),
+        (ApplicationError("expected failure"), 1, "APPLICATION_ERROR"),
+        (FileNotFoundError("missing"), 4, "RESOURCE_UNAVAILABLE"),
+        (PermissionError("denied"), 5, "PERMISSION_DENIED"),
+        (sqlite3.OperationalError("bad database"), 6, "DATABASE_ERROR"),
+        (FileExistsError("already exists"), 7, "OPERATION_CONFLICT"),
+        (KeyboardInterrupt(), 130, "INTERRUPTED"),
     ],
 )
-def test_main_handles_application_errors(error: Exception, monkeypatch, capsys) -> None:
+def test_main_handles_application_errors(
+    error: BaseException, exit_code: int, code: str, monkeypatch, capsys
+) -> None:
     def fail(*args, **kwargs):
         raise error
 
     monkeypatch.setattr(cli, "app", fail)
-    assert main([]) == 1
+    assert main(["--json"]) == exit_code
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == f"Error: {error}\n"
+    assert json.loads(captured.err) == {
+        "error": {"code": code, "message": str(error) or "Interrupted", "retryable": False}
+    }
 
 
 @pytest.mark.parametrize("error", [ValueError("bug"), TypeError("bug"), RuntimeError("bug")])
@@ -278,10 +288,9 @@ def test_missing_config_error(tmp_path: Path) -> None:
         text=True,
         check=False,
     )
-    assert result.returncode == 1
+    assert result.returncode == 4
     assert result.stdout == ""
-    assert "Error:" in result.stderr
-    assert "Traceback" not in result.stderr
+    assert json.loads(result.stderr)["error"]["code"] == "RESOURCE_UNAVAILABLE"
 
 
 def test_yaml_error_preserves_parser_diagnostics(tmp_path: Path) -> None:
@@ -295,7 +304,7 @@ def test_yaml_error_preserves_parser_diagnostics(tmp_path: Path) -> None:
         text=True,
         check=False,
     )
-    assert result.returncode == 1
+    assert result.returncode == 3
     assert result.stdout == ""
     assert result.stderr == f"Error: {error.value}\n"
 
@@ -306,3 +315,77 @@ def test_doctor_returns_failure_status(monkeypatch, capsys) -> None:
     )
     assert main(["doctor", "--json"]) == 1
     assert json.loads(capsys.readouterr().out)[0]["ok"] is False
+
+
+@pytest.mark.parametrize("flag", ["--json", "--jsonl"])
+def test_structured_logging_config_error(tmp_path: Path, flag: str) -> None:
+    path = tmp_path / "settings.yml"
+    path.write_text("logging:\n  file_level: INF\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "{{ package_name }}", "hello", "--config", str(path), flag],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 3
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert json.loads(result.stderr) == {
+        "error": {
+            "code": "CONFIG_INVALID",
+            "message": "Invalid logging level",
+            "field": "logging.file_level",
+            "value": "INF",
+            "suggestion": "Use INFO",
+            "retryable": False,
+        }
+    }
+
+
+def test_database_locked_is_retryable(monkeypatch, capsys) -> None:
+    error = sqlite3.OperationalError("database is locked")
+    error.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(cli, "app", fail)
+    assert main(["--jsonl"]) == 6
+    assert json.loads(capsys.readouterr().err)["error"]["retryable"] is True
+
+
+def test_machine_parse_error_preserves_output_contract() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "{{ package_name }}", "db-list", "--bogus", "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert json.loads(result.stderr)["error"]["code"] == "INVALID_ARGUMENTS"
+
+
+def test_end_of_options_preserves_human_errors(capsys, monkeypatch) -> None:
+    def fail(*args, **kwargs):
+        raise ApplicationError("expected failure")
+
+    monkeypatch.setattr(cli, "app", fail)
+    assert main(["hello", "--", "--json"]) == 1
+    assert capsys.readouterr().err == "Error: expected failure\n"
+
+
+def test_malformed_yaml_during_argument_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "settings.yml"
+    path.write_text("logging: [invalid-value\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "{{ package_name }}", "hello", "--config", str(path), "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 3
+    assert result.stdout == ""
+    failure = json.loads(result.stderr)["error"]
+    assert failure["code"] == "CONFIG_INVALID"
+    assert "line 1" in failure["message"]
