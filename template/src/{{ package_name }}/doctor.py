@@ -34,15 +34,15 @@ def check_database(path: Path) -> dict[str, str | bool]:
     try:
         with closing(sqlite3.connect(":memory:")) as db:
             db.execute("SELECT 1").fetchone()
-        if path.exists():
-            uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
-            with closing(sqlite3.connect(uri, uri=True)) as db:
-                version = db.execute("PRAGMA user_version").fetchone()[0]
-                db.execute("SELECT key, value FROM records LIMIT 0")
-            return check(
-                "sqlite", version == SCHEMA_VERSION, f"{sqlite3.sqlite_version}; schema {version}"
-            )
-        return check("sqlite", True, f"{sqlite3.sqlite_version}; database not initialized")
+        if not path.exists():
+            return check("sqlite", True, f"{sqlite3.sqlite_version}; database not initialized")
+        uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            db.execute("SELECT key, value FROM records LIMIT 0")
+        return check(
+            "sqlite", version == SCHEMA_VERSION, f"{sqlite3.sqlite_version}; schema {version}"
+        )
     except sqlite3.Error as error:
         return check("sqlite", False, str(error))
 

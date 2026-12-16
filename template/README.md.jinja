@@ -177,7 +177,7 @@ results use Rich's automatic terminal and color detection.
 Quiet and verbose are mutually exclusive. Cyclopts group validators reject conflicting
 flags before command execution.
 Logs, progress and errors go to stderr;
-commands exit nonzero on errors. Cyclopts help and parse errors remain textual.
+commands exit nonzero on errors. Help remains textual.
 Verbose selects DEBUG for the console; quiet suppresses console logs, not file logs.
 For TRACE or another named level, set `logging.console_level` in YAML.
 Machine output contains no Rich formatting. Both formats use orjson to write compact
@@ -194,16 +194,47 @@ or `output.progress()`; both render on stderr only for interactive human output.
 
 ## Application errors
 
-Both the installed executable and `python -m {{ package_name }}` invoke
-`cli.main()`. Raise `ApplicationError` for expected domain failures; native
-filesystem, SQLite, YAML and text-encoding exceptions are also handled there.
-Expected failures write a plain-text diagnostic to stderr and return status 1.
-YAML parser diagnostics are preserved, including source location and parser context.
-Cyclopts still handles argument errors and interrupts. Unexpected programming exceptions propagate with their traceback.
-Commands return integer statuses when needed (for example, doctor returns 1
-after emitting failed check results); other successful commands return status 0.
-Machine-readable success results remain on stdout; diagnostics are not JSON.
-Do not wrap each command in a separate error handler.
+Both the installed executable and `python -m {{ package_name }}` invoke `cli.main()`.
+
+| Exit | Meaning |
+| ---: | --- |
+| 0 | Success |
+| 1 | General application failure |
+| 2 | Invalid arguments |
+| 3 | Configuration error |
+| 4 | Resource unavailable |
+| 5 | Permission denied |
+| 6 | Database error |
+| 7 | Operation conflict |
+| 130 | Interrupted |
+
+Pass `--json` or `--jsonl` explicitly to request a single JSON error record on
+stderr for an expected failure. Use `--quiet` if you want to suppress other
+diagnostics. Help stays textual. Successful results still go to stdout, and
+`doctor` still emits its check results before returning 1 for failed checks.
+
+```json
+{
+  "error": {
+    "code": "CONFIG_INVALID",
+    "message": "Invalid logging level",
+    "field": "logging.file_level",
+    "value": "INF",
+    "suggestion": "Use INFO",
+    "retryable": false
+  }
+}
+```
+
+Branch on the exit status and `error.code`, not the human-readable message.
+`field`, `value`, and `suggestion` appear when relevant. `retryable` is always
+present and defaults to false; SQLite busy and locked errors are marked retryable.
+Do not put secrets in error messages or metadata.
+
+Raise `ApplicationError` for expected domain failures and use `ExitCode` for
+explicit status values. The CLI boundary translates expected infrastructure
+failures once and preserves YAML parser diagnostics. Cyclopts still validates
+arguments. Unexpected programming errors propagate with their tracebacks.
 
 ## Development tasks
 

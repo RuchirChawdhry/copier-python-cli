@@ -8,7 +8,7 @@ from pathlib import Path
 from platformdirs import user_data_path
 
 from .config import APP_NAME
-from .errors import ApplicationError
+from .errors import DatabaseError
 
 SCHEMA_VERSION = 1
 
@@ -41,7 +41,10 @@ def connect(path: Path | None = None) -> Iterator[sqlite3.Connection]:
                 case 1:
                     pass
                 case _:
-                    raise ApplicationError(f"Unsupported database schema version: {version}")
+                    raise DatabaseError(
+                        f"Unsupported database schema version: {version}",
+                        code="DATABASE_SCHEMA_UNSUPPORTED",
+                    )
             yield db
 
 

@@ -3,7 +3,7 @@
 import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, TextIO
 
 import orjson
 from cyclopts import Group, Parameter, validators
@@ -54,7 +54,7 @@ class Output:
             self.stdout.print(data if human is None else human)
 
     @staticmethod
-    def write_json(data: Any) -> None:
+    def write_json(data: Any, *, stream: TextIO | None = None) -> None:
         """Write compact UTF-8 JSON directly, with exactly one trailing newline."""
         try:
             payload = orjson.dumps(
@@ -62,8 +62,9 @@ class Output:
             )
         except orjson.JSONEncodeError as error:
             raise ApplicationError(f"Could not serialize JSON: {error}") from error
-        sys.stdout.buffer.write(payload)
-        sys.stdout.buffer.flush()
+        target = sys.stdout if stream is None else stream
+        target.buffer.write(payload)
+        target.buffer.flush()
 
     def note(self, message: str) -> None:
         """Verbose-only diagnostic; never contaminates stdout."""
